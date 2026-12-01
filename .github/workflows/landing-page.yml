@@ -72,8 +72,12 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Pinned: the subset fonts are committed and checked byte for
+      # byte below, and fonttools 4.69 (25 Nov 2026) writes slightly
+      # different woff2 files, which failed every deploy after it.
+      # Bump these only together with a rebuild of the committed fonts.
       - name: Install the font subsetter
-        run: pip install --quiet fonttools brotli
+        run: pip install --quiet fonttools==4.68.0 brotli==1.2.1
 
       - name: Rebuild index.html from source
         working-directory: landing-page/build
