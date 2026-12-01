@@ -66,7 +66,7 @@ function route(path) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     // One hostname. www, and the workers.dev address, both 301 to the
@@ -92,10 +92,82 @@ export default {
     }
 
     const fn = route(path);
+    if (fn === blog && request.method === 'GET') {
+      return withHeaders(await cachedBlog(request, url, ctx), path);
+    }
     const res = fn ? await run(fn, request, url) : await env.ASSETS.fetch(request);
     return withHeaders(res, path);
   },
 };
+
+// ── Blog edge cache ────────────────────────────────────────────────
+// A Worker's own responses never reach Cloudflare's cache on their
+// own, so the s-maxage the blog sets did nothing: every reader and
+// every crawler hit the database. Good pages are now kept here twice:
+//   - a fresh copy for a minute, so a burst of readers (or a site
+//     scanner opening every post at once) is one database read, and a
+//     new post still shows up within a minute;
+//   - a stale copy for a week, served only when the database fails,
+//     so a hiccup shows the last good page instead of a 500.
+// Only 200s are kept; a 404 or a 500 is never cached.
+const FRESH_SECONDS = 60;
+const STALE_SECONDS = 7 * 24 * 3600;
+
+async function cachedBlog(request, url, ctx) {
+  // The blog ignores the query string, so tracking parameters must not
+  // split the cache.
+  const key = new Request(`${url.origin}${url.pathname}`);
+  const staleKey = new Request(`${url.origin}/__stale${url.pathname}`);
+  let cache = null;
+  try { cache = caches.default; } catch { /* no cache here (local dev) */ }
+
+  if (cache) {
+    try {
+      const hit = await cache.match(key);
+      if (hit) return restore(hit);
+    } catch (err) { console.error('blog cache read failed', err); }
+  }
+
+  const res = await run(blog, request, url);
+
+  if (cache && res.status === 200) {
+    const keep = (seconds) => {
+      const copy = new Response(res.clone().body, res);
+      copy.headers.set('X-Origin-Cache-Control', res.headers.get('Cache-Control') || '');
+      copy.headers.set('Cache-Control', `public, max-age=${seconds}`);
+      return copy;
+    };
+    const fresh = keep(FRESH_SECONDS);
+    const stale = keep(STALE_SECONDS);
+    const save = Promise.all([cache.put(key, fresh), cache.put(staleKey, stale)])
+      .catch((err) => console.error('blog cache write failed', err));
+    if (ctx?.waitUntil) ctx.waitUntil(save); else await save;
+    return res;
+  }
+
+  if (cache && res.status >= 500) {
+    try {
+      const old = await cache.match(staleKey);
+      if (old) {
+        console.error('blog failed, serving the last good copy', url.pathname);
+        const out = restore(old);
+        // The reader's copy must not be cached downstream as if new.
+        out.headers.set('Cache-Control', 'public, max-age=0, must-revalidate');
+        return out;
+      }
+    } catch (err) { console.error('blog stale read failed', err); }
+  }
+  return res;
+}
+
+/** A cached copy, with the headers the blog itself sent. */
+function restore(cached) {
+  const out = new Response(cached.body, cached);
+  const orig = out.headers.get('X-Origin-Cache-Control');
+  out.headers.delete('X-Origin-Cache-Control');
+  if (orig) out.headers.set('Cache-Control', orig); else out.headers.delete('Cache-Control');
+  return out;
+}
 
 function redirect(location, status) {
   return new Response(null, { status, headers: { Location: location } });

@@ -5,7 +5,7 @@
 // build would need a redeploy first. It returns real HTML, not a
 // shell that fetches JSON, so a crawler and a reader see the same
 // thing on the first response.
-import { sql, ready, redact } from './lib/db.js';
+import { sql, redact } from './lib/db.js';
 import { CSS, header, footer, head } from './lib/shell.js';
 import { esc, textOf } from './lib/html.js';
 
@@ -52,12 +52,31 @@ export async function handler(event) {
   const path = (event.path || '/blog').replace(/\/+$/, '') || '/blog';
   const slug = path.startsWith('/blog/') ? path.slice(6) : null;
 
-  try {
-    await ready();
+  // Public reads do not run the schema migration. ready() was here and
+  // ran on every fresh isolate: ten-odd sequential round trips, two of
+  // them ALTER TABLEs that take an exclusive lock on posts even when
+  // there is nothing to add, plus a LIKE scan over every post body. A
+  // crawler opening many posts at once woke many isolates, each queued
+  // behind the others' locks, and pages took 4-20 s or failed with a
+  // 500. The schema is applied where it can change: the studio API and
+  // scripts/publish-posts.mjs, which runs on every deploy.
+  const render = async () => {
     if (path.startsWith('/media/')) return await serveMedia(path.slice(7));
     if (path === '/sitemap-blog.xml') return await renderSitemap();
     if (path === '/blog/feed.xml' || path === '/blog/rss.xml') return await renderFeed();
     return slug ? await renderPost(slug) : await renderIndex();
+  };
+
+  try {
+    // Every query here is a read, so one retry is safe: it rides out a
+    // database that is still waking up or a dropped connection.
+    try {
+      return await render();
+    } catch (first) {
+      console.error('blog read failed, retrying once', first);
+      await new Promise((r) => setTimeout(r, 400));
+      return await render();
+    }
   } catch (err) {
     console.error('blog error', err);
     // The reader gets a plain apology. The cause goes in a comment,
