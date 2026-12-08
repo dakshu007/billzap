@@ -25,7 +25,12 @@
     "run_worker_first": ["/*", "!/assets/*"]
   },
 
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+
+  // Posts go live at 09:00 and 18:00 IST (03:30 and 12:30 UTC). Ten
+  // minutes later the Worker's scheduled() handler submits them to
+  // IndexNow (functions/indexnow.js).
+  "triggers": { "crons": ["40 3 * * *", "40 12 * * *"] }
 
   // Secrets (set by the deploy workflow, never committed):
   //   DATABASE_URL, ADMIN_PATH, ADMIN_PASSWORD, SESSION_SECRET

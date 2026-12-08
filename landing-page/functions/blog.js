@@ -213,7 +213,7 @@ async function renderPost(slugRaw) {
     description: desc,
     url,
     datePublished: iso(p.published_at),
-    dateModified: iso(p.updated_at),
+    dateModified: iso(modified(p)),
     author: author
       ? { '@type': 'Person', '@id': `${SITE}/#${author.id}`, name: author.name,
           jobTitle: author.role, url: author.links[0].href,
@@ -476,12 +476,12 @@ function midCta(html) {
 // referenced from robots.txt.
 async function renderSitemap() {
   const rows = await sql`
-    SELECT slug, updated_at FROM posts
+    SELECT slug, updated_at, published_at FROM posts
      WHERE status = 'published' AND published_at <= now()
      ORDER BY published_at DESC LIMIT 5000`;
   const urls = rows.map((r) => `  <url>
     <loc>${SITE}/blog/${esc(r.slug)}</loc>
-    <lastmod>${iso(r.updated_at).slice(0, 10)}</lastmod>
+    <lastmod>${iso(modified(r))}</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.7</priority>
   </url>`).join('\n');
@@ -718,6 +718,12 @@ const ICON = {
 
 const abs = (u) => (/^https?:\/\//i.test(u) ? u : `${SITE}${u.startsWith('/') ? '' : '/'}${u}`);
 const iso = (d) => (d ? new Date(d).toISOString() : '');
+// A scheduled post is uploaded days before it goes live, so its
+// updated_at is earlier than its published_at. Search engines read
+// "modified before it was published" as noise; a post is new when it
+// goes live, and changed only by an edit after that.
+const modified = (p) =>
+  (p.updated_at && new Date(p.updated_at) > new Date(p.published_at)) ? p.updated_at : p.published_at;
 const human = (d) => (d
   ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
   : '');

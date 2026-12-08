@@ -524,3 +524,26 @@ jobs:
             fi
           done
           exit $fail
+      # Posts whose time has already passed go live with this deploy, so
+      # the hourly-slot cron in the Worker (functions/indexnow.js) would
+      # never see them. Submit those to IndexNow here. Never fails the run.
+      - name: Tell IndexNow about posts that just went live
+        if: env.HAS_DB == 'true'
+        continue-on-error: true
+        working-directory: landing-page
+        run: |
+          key=$(sed -n "s/^export const INDEXNOW_KEY = '\(.*\)';/\1/p" functions/indexnow.js)
+          now=$(date -u +%s)
+          urls=""
+          for f in content/blog/*.md; do
+            at=$(date -u -d "$(sed -n 's/^publish_at: *//p' "$f" | head -1)" +%s)
+            if [ "$at" -le "$now" ] && [ $((now - at)) -le 172800 ]; then
+              slug=$(sed -n 's/^slug: *//p' "$f" | head -1)
+              urls="$urls\"https://billzap.app/blog/$slug\","
+            fi
+          done
+          if [ -z "$urls" ]; then echo "No posts went live in the last two days."; exit 0; fi
+          body="{\"host\":\"billzap.app\",\"key\":\"$key\",\"keyLocation\":\"https://billzap.app/$key.txt\",\"urlList\":[${urls}\"https://billzap.app/blog\"]}"
+          echo "$body"
+          curl -s -o /dev/null -w 'IndexNow answered %{http_code}\n' -X POST https://api.indexnow.org/indexnow \
+            -H 'Content-Type: application/json; charset=utf-8' --data "$body"

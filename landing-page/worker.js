@@ -17,6 +17,7 @@ import { handler as api } from './functions/api.js';
 import { handler as studio } from './functions/studio.js';
 import { handler as tryPage } from './functions/try.js';
 import { readTry } from './functions/lib/try-session.js';
+import { INDEXNOW_KEY, pingNewPosts } from './functions/indexnow.js';
 // Search Console ownership file. Served from here, not the asset
 // store: static assets redirect /x.html to /x, and Google wants the
 // exact filename to answer 200.
@@ -79,6 +80,10 @@ export default {
     if (path === '/googled23738155d4d0020.html') {
       return new Response(GSC_FILE, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
     }
+    // IndexNow ownership key (see functions/indexnow.js).
+    if (path === `/${INDEXNOW_KEY}.txt`) {
+      return new Response(INDEXNOW_KEY, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    }
     const exact = EXACT[path];
     if (exact) return redirect(exact[0], exact[1]);
     for (const [from, to] of PREFIX) if (path.startsWith(from)) return redirect(to, 301);
@@ -97,6 +102,12 @@ export default {
     }
     const res = fn ? await run(fn, request, url) : await env.ASSETS.fetch(request);
     return withHeaders(res, path);
+  },
+
+  // Cron (wrangler.jsonc): ten minutes after each publishing slot, tell
+  // the IndexNow search engines about the posts that just went live.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(pingNewPosts(6).catch((e) => console.error('indexnow failed', e)));
   },
 };
 
