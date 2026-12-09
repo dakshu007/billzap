@@ -465,7 +465,12 @@ jobs:
     env:
       HAS_DB: ${{ secrets.NETLIFY_AUTH_TOKEN != '' || secrets.DATABASE_URL != '' }}
     steps:
+      # Full history (without old file contents), so publish-posts can date
+      # each post's last edit from its file's last commit.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - name: Install dependencies
         if: env.HAS_DB == 'true'
         working-directory: landing-page

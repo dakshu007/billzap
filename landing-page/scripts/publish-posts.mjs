@@ -24,12 +24,32 @@
 // The studio is still there for quick edits; a post edited in the
 // studio and then changed here is overwritten by the file.
 import { readdirSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { marked } from 'marked';
 import { sql, ready } from '../functions/lib/db.js';
 import { textOf } from '../functions/lib/html.js';
 
 const DIR = new URL('../content/blog/', import.meta.url);
 const DRY = process.argv.includes('--dry-run');
+
+// When a post last really changed: its file's last commit. The sitemap's
+// <lastmod> and the page's dateModified come from this, so a deploy that
+// only re-uploads a post must not make it look freshly edited. A file with
+// uncommitted changes counts as edited now. Needs full history (the blog
+// job checks out with fetch-depth 0); in a shallow clone every file would
+// show the same commit, so then the date is left as it was.
+function git(...args) {
+  try { return execFileSync('git', args, { cwd: fileURLToPath(DIR), encoding: 'utf8' }).trim(); }
+  catch { return ''; }
+}
+const SHALLOW = git('rev-parse', '--is-shallow-repository') !== 'false';
+function editedAt(file) {
+  if (SHALLOW) return null;
+  if (git('status', '--porcelain', '--', file)) return new Date();
+  const iso = git('log', '-1', '--format=%cI', '--', file);
+  return iso ? new Date(iso) : new Date();
+}
 const SITE_HOST = 'billzap.app';
 
 function frontMatter(src, file) {
@@ -92,6 +112,7 @@ for (const file of files) {
   const when = at <= now ? 'live now' : `goes live ${at.toISOString()}`;
   if (DRY) { console.log(`  dry   ${row.slug.padEnd(44)} ${String(words).padStart(5)} words  ${when}`); continue; }
 
+  const edited = editedAt(file)?.toISOString() ?? null;
   const [existing] = await sql`SELECT id FROM posts WHERE slug = ${row.slug}`;
   if (existing) {
     await sql`
@@ -99,15 +120,17 @@ for (const file of files) {
         title = ${row.title}, excerpt = ${row.excerpt}, body_html = ${row.body_html},
         tags = ${row.tags}, meta_title = ${row.meta_title}, meta_desc = ${row.meta_desc},
         focus_keyword = ${row.focus_keyword}, secondary_keywords = ${row.secondary_keywords},
-        author = ${row.author}, status = 'published', published_at = ${at}, updated_at = now()
+        author = ${row.author}, status = 'published', published_at = ${at},
+        updated_at = COALESCE(${edited}::timestamptz, updated_at)
       WHERE id = ${existing.id}`;
   } else {
     await sql`
       INSERT INTO posts (slug, title, excerpt, body_html, tags, meta_title, meta_desc,
-                         focus_keyword, secondary_keywords, author, status, published_at)
+                         focus_keyword, secondary_keywords, author, status, published_at, updated_at)
       VALUES (${row.slug}, ${row.title}, ${row.excerpt}, ${row.body_html}, ${row.tags},
               ${row.meta_title}, ${row.meta_desc}, ${row.focus_keyword},
-              ${row.secondary_keywords}, ${row.author}, 'published', ${at})`;
+              ${row.secondary_keywords}, ${row.author}, 'published', ${at},
+              COALESCE(${edited}::timestamptz, now()))`;
   }
   console.log(`  ${existing ? 'upd ' : 'new '}  ${row.slug.padEnd(44)} ${String(words).padStart(5)} words  ${when}`);
 }
